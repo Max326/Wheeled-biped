@@ -12,8 +12,8 @@
 #define GYRO_OUT_Z  0x2C
 
 // --- ENCODER PINS & SPI (SWAPPED AS TESTED) ---
-#define CSN_1 PB12
-#define CSN_2 PB10
+#define CSN_1 PB12 // left
+#define CSN_2 PB10 // right
 SPIClass SPI_2(PB15, PB14, PB13);
 
 // --- MOTOR SETTINGS ---
@@ -189,7 +189,7 @@ void loop() {
     }
 
     motor1.move(-control_voltage); 
-    motor2.move(-control_voltage); 
+    motor2.move(control_voltage); 
 
     // --- DIAGNOSTICS ---
     // static unsigned long last_print = 0;
