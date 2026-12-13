@@ -28,7 +28,7 @@ BLDCDriver3PWM driver2 = BLDCDriver3PWM(PE9, PE11, PE13, PE15);
 // --- INNER LOOP PID ONLY (STABILIZATION) ---
 // P, I, D, ramp, limit (max voltage)
 // Reduced P and D for hand-testing
-PIDController pid_stb(10.0, 0.0, 0.5, 100000.0, 8.0);
+PIDController pid_stb(40.0, 0.0, 0.0, 100000.0, 8.0);
 LowPassFilter lpf_pitch(0.01);
 
 // --- IMU VARIABLES ---
@@ -91,7 +91,7 @@ void setup() {
   
   SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
   digitalWrite(GYRO_CS_PIN, LOW);
-  SPI.transfer(GYRO_CTRL1); SPI.transfer(0x0F); 
+  SPI.transfer(GYRO_CTRL1); SPI.transfer(0x8F); // changed from 0x0F for 380/400 Hz instead of (95/100 Hz)
   digitalWrite(GYRO_CS_PIN, HIGH);
   SPI.endTransaction();
 
@@ -120,12 +120,12 @@ void setup() {
   motor1.controller = MotionControlType::torque; 
   motor1.torque_controller = TorqueControlType::voltage;
   motor1.voltage_sensor_align = 2.0;
-  motor1.voltage_limit = 6.0;
+  motor1.voltage_limit = 8.0;
 
   motor2.controller = MotionControlType::torque; 
   motor2.torque_controller = TorqueControlType::voltage;
   motor2.voltage_sensor_align = 2.0;
-  motor2.voltage_limit = 6.0;
+  motor2.voltage_limit = 8.0;
   
   Serial.println("--- CALIBRATING MOTOR 1 ---");
   motor1.init(); 
@@ -175,7 +175,9 @@ void loop() {
     
     // Complementary filter to combine accelerometer and gyroscope data
     roll_angle = 0.99 * (roll_angle + gyro_rate * dt) + 0.01 * accel_roll;
-    float filtered_pitch = lpf_pitch(roll_angle);
+
+    // float filtered_pitch = lpf_pitch(roll_angle);
+    float filtered_pitch = roll_angle; // no filtering for now
 
     // --- BALANCE CONTROL ---
     // target is always 0 (upright)
