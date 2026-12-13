@@ -17,50 +17,51 @@
 SPIClass SPI_2(PB15, PB14, PB13);
 
 // --- MOTOR SETTINGS ---
-BLDCMotor motor1 = BLDCMotor(7); 
+BLDCMotor motor1 = BLDCMotor(7);
 BLDCDriver3PWM driver1 = BLDCDriver3PWM(PA1, PA2, PA3, PE7);
 
 BLDCMotor motor2 = BLDCMotor(7);
-// BLDCDriver3PWM driver2 = BLDCDriver3PWM(PD12, PD13, PD14, PD15);
 // pins changed to prevent voltage stolen by LEDs on PD12 and PD13
 BLDCDriver3PWM driver2 = BLDCDriver3PWM(PE9, PE11, PE13, PE15);
 
-// --- INNER LOOP PID ONLY (STABILIZATION) ---
-// P, I, D, ramp, limit (max voltage)
-// Reduced P and D for hand-testing
-PIDController pid_stb(40.0, 0.0, 0.0, 100000.0, 8.0);
-LowPassFilter lpf_pitch(0.01);
+// --- INNER LOOP: DIRECT PD ON ANGLE + GYRO RATE ---
+float Kp_stb = 40.0f;       // typical working range: ~35 - 60 [V/rad]
+float Kd_stb = 0.5f;        // increase in 0.5 steps (aim for ~1.5 - 4.0) [V/(rad/s)]
+float pitch_offset = 0.0f;  // mechanical CoM zero offset [rad]
+const float MAX_VOLTAGE = 8.0f;
+
+// --- OUTER LOOP: WHEEL VELOCITY [rad/s] -> TARGET PITCH [rad] ---
+// Step 1 (PD tuning + WheelVel sign check): keep P=0, I=0
+// Step 2 (stop runaway drift): set e.g. P=0.01f, I=0.0f
+// Step 3 (hold position): add I=0.005f
+PIDController pid_vel(0.0f, 0.0f, 0.0f, 1000.0f, 0.15f); // limit +-0.15 rad (~8.5 deg)
+LowPassFilter lpf_vel(0.08f);
+float target_vel = 0.0f;
 
 // --- IMU VARIABLES ---
-float roll_angle = 0.0;
-float gyro_bias = 0.0;
+float roll_angle = 0.0f;
+float gyro_bias = 0.0f;
 unsigned long last_imu_time = 0;
 
-void initEncoders() { 
+void initEncoders() {
   pinMode(CSN_1, OUTPUT); digitalWrite(CSN_1, HIGH);
   pinMode(CSN_2, OUTPUT); digitalWrite(CSN_2, HIGH);
-  SPI_2.begin(); 
+  SPI_2.begin();
   SPI_2.beginTransaction(SPISettings(500000, MSBFIRST, SPI_MODE1));
 }
 
 float readEnc1() {
-  // Ensure the other CS is HIGH and wait 2us for MISO line to release (Hi-Z)
   digitalWrite(CSN_2, HIGH);
-  // delayMicroseconds(2);
-  
-  digitalWrite(CSN_1, LOW); 
-  uint16_t raw = SPI_2.transfer16(0xFFFF); 
+  digitalWrite(CSN_1, LOW);
+  uint16_t raw = SPI_2.transfer16(0xFFFF);
   digitalWrite(CSN_1, HIGH);
   return ((raw & 0x3FFF) / 16384.0f) * _2PI;
 }
 
 float readEnc2() {
-  // Ensure the other CS is HIGH and wait 2us for MISO line to release (Hi-Z)
   digitalWrite(CSN_1, HIGH);
-  // delayMicroseconds(2);
-
-  digitalWrite(CSN_2, LOW); 
-  uint16_t raw = SPI_2.transfer16(0xFFFF); 
+  digitalWrite(CSN_2, LOW);
+  uint16_t raw = SPI_2.transfer16(0xFFFF);
   digitalWrite(CSN_2, HIGH);
   return ((raw & 0x3FFF) / 16384.0f) * _2PI;
 }
@@ -70,28 +71,27 @@ GenericSensor sensor2(readEnc2, initEncoders);
 
 void setup() {
   Serial.begin(115200);
-  delay(2000); 
-  
-  // Enable SimpleFOC debug output to see exact calibration results for both motors
+  delay(2000);
+
   SimpleFOCDebug::enable(&Serial);
 
-  sensor1.init(); 
+  sensor1.init();
   sensor2.init();
 
   Serial.println("Configuring IMU...");
   Wire.setSDA(PB9); Wire.setSCL(PB6);
   Wire.setClock(400000); Wire.begin();
-  
+
   Wire.beginTransmission(LSM303_ADDR);
   Wire.write(CTRL_REG1_A); Wire.write(0x57); Wire.endTransmission();
 
   pinMode(GYRO_CS_PIN, OUTPUT); digitalWrite(GYRO_CS_PIN, HIGH);
   SPI.setSCLK(PA5); SPI.setMISO(PA6); SPI.setMOSI(PA7);
   SPI.begin();
-  
+
   SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
   digitalWrite(GYRO_CS_PIN, LOW);
-  SPI.transfer(GYRO_CTRL1); SPI.transfer(0x8F); // changed from 0x0F for 380/400 Hz instead of (95/100 Hz)
+  SPI.transfer(GYRO_CTRL1); SPI.transfer(0x8F); // 380/400 Hz ODR
   digitalWrite(GYRO_CS_PIN, HIGH);
   SPI.endTransaction();
 
@@ -108,31 +108,31 @@ void setup() {
     SPI.endTransaction();
     delay(2);
   }
-  gyro_bias = (float)gyro_sum / 500.0;
-  
+  gyro_bias = (float)gyro_sum / 500.0f;
+
   Serial.println("Configuring FOC...");
-  driver1.voltage_power_supply = 12.0; driver1.init();
+  driver1.voltage_power_supply = 12.0f; driver1.init();
   motor1.linkDriver(&driver1); motor1.linkSensor(&sensor1);
 
-  driver2.voltage_power_supply = 12.0; driver2.init();
+  driver2.voltage_power_supply = 12.0f; driver2.init();
   motor2.linkDriver(&driver2); motor2.linkSensor(&sensor2);
-  
-  motor1.controller = MotionControlType::torque; 
-  motor1.torque_controller = TorqueControlType::voltage;
-  motor1.voltage_sensor_align = 2.0;
-  motor1.voltage_limit = 8.0;
 
-  motor2.controller = MotionControlType::torque; 
+  motor1.controller = MotionControlType::torque;
+  motor1.torque_controller = TorqueControlType::voltage;
+  motor1.voltage_sensor_align = 2.0f;
+  motor1.voltage_limit = MAX_VOLTAGE;
+
+  motor2.controller = MotionControlType::torque;
   motor2.torque_controller = TorqueControlType::voltage;
-  motor2.voltage_sensor_align = 2.0;
-  motor2.voltage_limit = 8.0;
-  
+  motor2.voltage_sensor_align = 2.0f;
+  motor2.voltage_limit = MAX_VOLTAGE;
+
   Serial.println("--- CALIBRATING MOTOR 1 ---");
-  motor1.init(); 
+  motor1.init();
   motor1.initFOC();
 
   Serial.println("--- CALIBRATING MOTOR 2 ---");
-  motor2.init(); 
+  motor2.init();
   motor2.initFOC();
 
   last_imu_time = micros();
@@ -144,70 +144,64 @@ void loop() {
   motor2.loopFOC();
 
   unsigned long current_time = micros();
-  if (current_time - last_imu_time >= 4000) { 
-    float dt = (current_time - last_imu_time) / 1000000.0;
+  if (current_time - last_imu_time >= 4000) {
+    float dt = (current_time - last_imu_time) / 1000000.0f;
     last_imu_time = current_time;
 
     // --- IMU READ ---
     Wire.beginTransmission(LSM303_ADDR);
-    Wire.write(OUT_X_L_A | 0x80); 
+    Wire.write(OUT_X_L_A | 0x80);
     Wire.endTransmission(false);
     Wire.requestFrom((uint8_t)LSM303_ADDR, (uint8_t)6);
-    int16_t ay=0, az=0;
+    int16_t ay = 0, az = 0;
     if (Wire.available() == 6) {
-      Wire.read(); Wire.read(); 
+      Wire.read(); Wire.read();
       ay = Wire.read() | (Wire.read() << 8);
       az = Wire.read() | (Wire.read() << 8);
     }
 
     SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
     digitalWrite(GYRO_CS_PIN, LOW);
-    SPI.transfer(GYRO_OUT_Z | 0xC0); 
-    SPI.transfer(0x00); SPI.transfer(0x00); 
-    int16_t gy = SPI.transfer(0x00) | (SPI.transfer(0x00) << 8); 
-    SPI.transfer(0x00); SPI.transfer(0x00); 
+    SPI.transfer(GYRO_OUT_Z | 0xC0);
+    SPI.transfer(0x00); SPI.transfer(0x00);
+    int16_t gy = SPI.transfer(0x00) | (SPI.transfer(0x00) << 8);
+    SPI.transfer(0x00); SPI.transfer(0x00);
     digitalWrite(GYRO_CS_PIN, HIGH);
     SPI.endTransaction();
 
     // --- IMU MATH ---
-    float accel_roll = atan2(-ay, -az); 
-    float gyro_rate = (gy - gyro_bias) * 0.00875 * _PI / 180.0; 
-    
-    // Complementary filter to combine accelerometer and gyroscope data
-    roll_angle = 0.99 * (roll_angle + gyro_rate * dt) + 0.01 * accel_roll;
+    float accel_roll = atan2(-ay, -az);
+    float gyro_rate = (gy - gyro_bias) * 0.00875f * _PI / 180.0f;
 
-    // float filtered_pitch = lpf_pitch(roll_angle);
-    float filtered_pitch = roll_angle; // no filtering for now
+    // 0.99/0.01 at 250 Hz reduces linear acceleration coupling vs 0.98/0.02
+    roll_angle = 0.99f * (roll_angle + gyro_rate * dt) + 0.01f * accel_roll;
 
-    // --- BALANCE CONTROL ---
-    // target is always 0 (upright)
-    float target_pitch = 0.0;
-    float control_voltage = -pid_stb(target_pitch - filtered_pitch);
+    // --- OUTER LOOP (VELOCITY PI -> TARGET PITCH) ---
+    // motor1 gets -U, motor2 gets +U, so (-v1 + v2)/2 matches +roll_angle direction
+    float wheel_vel = lpf_vel((-motor1.shaft_velocity + motor2.shaft_velocity) * 0.5f);
+    float target_pitch = pitch_offset + pid_vel(target_vel - wheel_vel);
 
-    // Safety cutout (45 degrees)
-    if (abs(filtered_pitch) > 0.8) {
-      control_voltage = 0;
-      pid_stb.reset();
+    // --- INNER LOOP (DIRECT PD) ---
+    float control_voltage = Kp_stb * (roll_angle - target_pitch) + Kd_stb * gyro_rate;
+    control_voltage = constrain(control_voltage, -MAX_VOLTAGE, MAX_VOLTAGE);
+
+    // --- SAFETY CUTOUT (~45 deg) ---
+    if (fabs(roll_angle) > 0.8f) {
+      control_voltage = 0.0f;
+      pid_vel.reset();
     }
 
-    motor1.move(-control_voltage); 
-    motor2.move(control_voltage); 
+    motor1.move(-control_voltage);
+    motor2.move(control_voltage);
 
-    // --- DIAGNOSTICS ---
+    // --- TELEPLOT DIAGNOSTICS (20 Hz, uncomment for testing) ---
     // static unsigned long last_print = 0;
-    // if (millis() - last_print > 50) { 
+    // if (millis() - last_print >= 50) {
     //   last_print = millis();
-    //   Serial.print(">Pitch:"); Serial.println(filtered_pitch);
-    //   Serial.print(">Voltage:"); Serial.println(control_voltage);
-
-    //   Serial.print(">Angle 1:"); Serial.println(sensor1.getAngle());
-    //   Serial.print(">Angle 2:"); Serial.println(sensor2.getAngle());
+    //   Serial.print(">Pitch:");       Serial.println(roll_angle);
+    //   Serial.print(">TargetPitch:"); Serial.println(target_pitch);
+    //   Serial.print(">WheelVel:");    Serial.println(wheel_vel);
+    //   Serial.print(">Voltage:");     Serial.println(control_voltage);
     // }
-
-    // Serial.print(">Pitch:"); Serial.println(filtered_pitch);
-    // Serial.print(">Voltage:"); Serial.println(control_voltage);
-
-    // Serial.print(">Angle 1:"); Serial.println(sensor1.getAngle());
-    // Serial.print(">Angle 2:"); Serial.println(sensor2.getAngle());
   }
 }
