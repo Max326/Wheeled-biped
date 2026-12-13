@@ -3,6 +3,9 @@
 #include <Wire.h>
 #include <SPI.h>
 
+// --- BOARD PINS ---
+#define LED_BLUE_PIN PD15 // LD6 blue user LED on STM32F411E-DISCO
+
 // --- IMU REGISTERS ---
 #define LSM303_ADDR 0x19
 #define CTRL_REG1_A 0x20
@@ -70,6 +73,9 @@ GenericSensor sensor1(readEnc1, initEncoders);
 GenericSensor sensor2(readEnc2, initEncoders);
 
 void setup() {
+  pinMode(LED_BLUE_PIN, OUTPUT);
+  digitalWrite(LED_BLUE_PIN, LOW);
+
   Serial.begin(115200);
   delay(2000);
 
@@ -127,13 +133,34 @@ void setup() {
   motor2.voltage_sensor_align = 2.0f;
   motor2.voltage_limit = MAX_VOLTAGE;
 
-  Serial.println("--- CALIBRATING MOTOR 1 ---");
+  // Hardcoded FOC calibration (re-run calibration if magnets/encoders are ever moved)
+  motor1.sensor_direction = Direction::CCW;
+  motor1.zero_electric_angle = 4.49f;
+
+  motor2.sensor_direction = Direction::CCW;
+  motor2.zero_electric_angle = 3.53f;
+
+  Serial.println("--- INITIALIZING MOTORS (SKIPPING ALIGNMENT) ---");
   motor1.init();
   motor1.initFOC();
 
-  Serial.println("--- CALIBRATING MOTOR 2 ---");
   motor2.init();
   motor2.initFOC();
+
+  // Initialize roll_angle from accelerometer so safety cutout engages immediately if lying flat
+  Wire.beginTransmission(LSM303_ADDR);
+  Wire.write(OUT_X_L_A | 0x80);
+  Wire.endTransmission(false);
+  Wire.requestFrom((uint8_t)LSM303_ADDR, (uint8_t)6);
+  if (Wire.available() == 6) {
+    Wire.read(); Wire.read();
+    int16_t ay = Wire.read() | (Wire.read() << 8);
+    int16_t az = Wire.read() | (Wire.read() << 8);
+    roll_angle = atan2(-ay, -az);
+  }
+
+  // Turn on blue onboard LED (PD15) when calibration is done and robot is ready to lift
+  digitalWrite(LED_BLUE_PIN, HIGH);
 
   last_imu_time = micros();
   Serial.println("GO!");
@@ -185,10 +212,18 @@ void loop() {
     float control_voltage = Kp_stb * (roll_angle - target_pitch) + Kd_stb * gyro_rate;
     control_voltage = constrain(control_voltage, -MAX_VOLTAGE, MAX_VOLTAGE);
 
-    // --- SAFETY CUTOUT (~45 deg) ---
-    if (fabs(roll_angle) > 0.8f) {
-      control_voltage = 0.0f;
+    // --- ARMING & SAFETY CUTOUT ---
+    static bool armed = false;
+    if (!armed && fabs(roll_angle - pitch_offset) < 0.15f) {
+      armed = true;
       pid_vel.reset();
+    } else if (armed && fabs(roll_angle) > 0.8f) {
+      armed = false;
+      pid_vel.reset();
+    }
+
+    if (!armed) {
+      control_voltage = 0.0f;
     }
 
     motor1.move(-control_voltage);
