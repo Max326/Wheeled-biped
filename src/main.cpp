@@ -29,15 +29,15 @@ BLDCDriver3PWM driver2 = BLDCDriver3PWM(PE9, PE11, PE13, PE15);
 
 // --- INNER LOOP: DIRECT PD ON ANGLE + GYRO RATE ---
 float Kp_stb = 40.0f;       // typical working range: ~35 - 60 [V/rad]
-float Kd_stb = 0.5f;        // increase in 0.5 steps (aim for ~1.5 - 4.0) [V/(rad/s)]
-float pitch_offset = 0.0f;  // mechanical CoM zero offset [rad]
+float Kd_stb = 1.5f;        // increase in 0.5 steps (aim for ~1.5 - 4.0) [V/(rad/s)]
+float pitch_offset = 0.02f;  // mechanical CoM zero offset [rad]
 const float MAX_VOLTAGE = 8.0f;
 
 // --- OUTER LOOP: WHEEL VELOCITY [rad/s] -> TARGET PITCH [rad] ---
 // Step 1 (PD tuning + WheelVel sign check): keep P=0, I=0
 // Step 2 (stop runaway drift): set e.g. P=0.01f, I=0.0f
 // Step 3 (hold position): add I=0.005f
-PIDController pid_vel(0.0f, 0.0f, 0.0f, 1000.0f, 0.15f); // limit +-0.15 rad (~8.5 deg)
+PIDController pid_vel(0.01f, 0.0f, 0.0f, 1000.0f, 0.15f); // limit +-0.15 rad (~8.5 deg)
 LowPassFilter lpf_vel(0.08f);
 float target_vel = 0.0f;
 
