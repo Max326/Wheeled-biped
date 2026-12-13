@@ -135,10 +135,10 @@ void setup() {
 
   // Hardcoded FOC calibration (re-run calibration if magnets/encoders are ever moved)
   motor1.sensor_direction = Direction::CCW;
-  motor1.zero_electric_angle = 4.49f;
+  motor1.zero_electric_angle = 5.06f;
 
   motor2.sensor_direction = Direction::CCW;
-  motor2.zero_electric_angle = 3.53f;
+  motor2.zero_electric_angle = 3.45f;
 
   Serial.println("--- INITIALIZING MOTORS (SKIPPING ALIGNMENT) ---");
   motor1.init();
